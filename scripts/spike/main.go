@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -117,6 +118,9 @@ func main() {
 		}
 		lastID = msg.MessageID
 		log.Printf("MSG id=%d after %s stats: %s", msg.MessageID, el, stats(msg.Statistics))
+		if raw, err := json.Marshal(msg); err == nil {
+			log.Printf("  RAW %s", raw)
+		}
 		var ids []int64
 		for _, j := range msg.JobAvailableMessages {
 			s := offers[j.RunnerRequestID]
