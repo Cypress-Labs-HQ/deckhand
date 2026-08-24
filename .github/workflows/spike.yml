@@ -1,0 +1,23 @@
+# Throwaway workflow for the job-queue protocol spike. Targets a separate
+# scale set (deckhand-spike) so the real daemons on the dev box never see it.
+name: spike
+on:
+  push:
+    branches: ['worktree-spike-queue-protocol']
+
+permissions:
+  contents: read
+
+jobs:
+  a:
+    runs-on: deckhand-spike
+    steps:
+      - run: sleep 20
+  b:
+    runs-on: deckhand-spike
+    steps:
+      - run: sleep 20
+  c:
+    runs-on: deckhand-spike
+    steps:
+      - run: sleep 20
