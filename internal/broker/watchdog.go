@@ -112,27 +112,42 @@ func (b *Broker) takeRefreshed() bool {
 func (b *Broker) checkClassicOffline(ctx context.Context, st *watchdogState) {
 	after := b.cfg.Watchdog.AfterOrDefault()
 	live := map[string]bool{}
+	var due []slots.Slot
 	for _, s := range b.slots.Snapshot() {
 		if s.RunnerName == "" {
 			continue
 		}
 		live[s.RunnerName] = true
-		if s.State != slots.Ready || time.Since(s.Since) < after || st.warned[s.RunnerName] {
-			continue
+		if s.State == slots.Ready && time.Since(s.Since) >= after && !st.warned[s.RunnerName] {
+			due = append(due, s)
 		}
-		r, err := b.classic.RunnerByName(ctx, s.RunnerName)
-		if err != nil || r == nil || r.Status != "offline" {
-			continue // gone registrations are the zombie sweep's job
-		}
-		st.warned[s.RunnerName] = true
-		note := fmt.Sprintf("runner %s registered but offline on GitHub for over %s — jobs go to other machines; check this machine's network", s.RunnerName, after)
-		b.setWatchdogNote(note)
-		b.event(bus.Warn, s.Index, note)
 	}
 	for name := range st.warned {
 		if !live[name] {
 			delete(st.warned, name)
 		}
+	}
+	if len(due) == 0 {
+		return
+	}
+	// One listing per tick, not one lookup per runner: this shares the
+	// user's token budget (gh CLI) with everything else they run.
+	list, err := b.classic.ListRunners(ctx)
+	if err != nil {
+		return // a failed probe is no evidence either way
+	}
+	status := make(map[string]string, len(list))
+	for _, r := range list {
+		status[r.Name] = r.Status
+	}
+	for _, s := range due {
+		if status[s.RunnerName] != "offline" {
+			continue // online, or gone (the zombie sweep's job)
+		}
+		st.warned[s.RunnerName] = true
+		note := fmt.Sprintf("runner %s registered but offline on GitHub for over %s — jobs go to other machines; check this machine's network", s.RunnerName, after)
+		b.setWatchdogNote(note)
+		b.event(bus.Warn, s.Index, note)
 	}
 }
 
