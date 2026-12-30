@@ -77,5 +77,6 @@ func render(st broker.Status) string {
 	counter("deckhand_zombies_reclaimed_total", "runner containers reclaimed after losing their GitHub registration", st.Counters.ZombiesReclaimed)
 	counter("deckhand_spawn_errors_total", "runner container spawn failures", st.Counters.SpawnErrors)
 	counter("deckhand_session_reconnects_total", "GitHub message-session reconnects", st.Counters.Reconnects)
+	counter("deckhand_session_refreshes_total", "message sessions re-created by the watchdog (assigned jobs not received)", st.Counters.SessionRefreshes)
 	return sb.String()
 }

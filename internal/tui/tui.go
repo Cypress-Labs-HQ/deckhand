@@ -242,6 +242,10 @@ func (m model) View() string {
 	fmt.Fprintf(&b, "%s\n", dimStyle.Render(fmt.Sprintf(
 		"serving %s%s  ·  connected %s",
 		strings.TrimPrefix(br.GitHubURL, "https://github.com/"), mode, ageOrDash(br.SessionAgeSec))))
+	if br.WatchdogNote != "" {
+		fmt.Fprintf(&b, "%s\n", warnStyle.Render(fmt.Sprintf("watchdog: %s (%s ago)",
+			sanitizeCell(br.WatchdogNote), ageOrDash(br.WatchdogAgeSec))))
+	}
 	// Aggregate CPU/memory in use across all running slots, against the host
 	// totals (sampled off a background ticker in the daemon).
 	if r := st.Resources; r.OK && r.CPUCores > 0 && r.MemTotalBytes > 0 {

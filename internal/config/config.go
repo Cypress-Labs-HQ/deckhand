@@ -40,6 +40,7 @@ type Config struct {
 	Slots    Slots    `yaml:"slots"`
 	Runner   Runner   `yaml:"runner"`
 	Metrics  Metrics  `yaml:"metrics"`
+	Watchdog Watchdog `yaml:"watchdog,omitempty"`
 }
 
 type GitHub struct {
@@ -266,6 +267,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Slots.CPUsPerSlot < -1 {
 		return errors.New("slots.cpus_per_slot must be -1 (no pinning), 0 (auto) or positive")
+	}
+	if err := c.Watchdog.validate(); err != nil {
+		return err
 	}
 	return c.validateMode()
 }

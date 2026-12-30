@@ -45,7 +45,11 @@ func printStatus(st *broker.Status) {
 	} else {
 		fmt.Printf("broker: %-18s mode: scaleset  scale set: %q (id %d)  slots: %d  docker: %s\n", mode, b.ScaleSetName, b.ScaleSetID, b.Target, docker)
 	}
-	fmt.Printf("github: %s\n\n", b.GitHubURL)
+	fmt.Printf("github: %s\n", b.GitHubURL)
+	if b.WatchdogNote != "" {
+		fmt.Printf("watchdog: %s (%s ago)\n", b.WatchdogNote, (time.Duration(b.WatchdogAgeSec) * time.Second).String())
+	}
+	fmt.Println()
 	for _, s := range st.Slots {
 		line := string(s.State)
 		switch {
@@ -60,8 +64,8 @@ func printStatus(st *broker.Status) {
 		fmt.Printf("  slot %-2d %s\n", s.Index, line)
 	}
 	c := st.Counters
-	fmt.Printf("\njobs: %d ok / %d failed   spawn errors: %d   zombies reclaimed: %d   reconnects: %d\n",
-		c.Completed, c.Failed, c.SpawnErrors, c.ZombiesReclaimed, c.Reconnects)
+	fmt.Printf("\njobs: %d ok / %d failed   spawn errors: %d   zombies reclaimed: %d   reconnects: %d   session refreshes: %d\n",
+		c.Completed, c.Failed, c.SpawnErrors, c.ZombiesReclaimed, c.Reconnects, c.SessionRefreshes)
 }
 
 var scaleCmd = &cobra.Command{

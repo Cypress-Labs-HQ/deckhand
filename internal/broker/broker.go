@@ -67,6 +67,9 @@ type runnerAPI interface {
 type scaleSetAPI interface {
 	GetRunnerGroupByName(ctx context.Context, runnerGroup string) (*scaleset.RunnerGroup, error)
 	GetRunnerScaleSet(ctx context.Context, runnerGroupID int, name string) (*scaleset.RunnerScaleSet, error)
+	// GetRunnerScaleSetByID carries live Statistics (the watchdog's
+	// out-of-band view of assigned jobs).
+	GetRunnerScaleSetByID(ctx context.Context, runnerScaleSetID int) (*scaleset.RunnerScaleSet, error)
 	CreateRunnerScaleSet(ctx context.Context, ss *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error)
 }
 
@@ -102,6 +105,7 @@ type timings struct {
 	stopPollEvery   time.Duration // drain-stop completion poll cadence
 	resourceEvery   time.Duration // CPU/memory usage sampling cadence
 	classicEvery    time.Duration // classic-mode converge + job-detection cadence
+	watchdogEvery   time.Duration // health watchdog cadence (threshold is config)
 	cleanupRetry    time.Duration // classic-mode stale-runner cleanup retry cadence
 }
 
@@ -119,6 +123,7 @@ func defaultTimings() timings {
 		stopPollEvery:   2 * time.Second,
 		resourceEvery:   2 * time.Second,
 		classicEvery:    2 * time.Second,
+		watchdogEvery:   30 * time.Second,
 		cleanupRetry:    time.Minute,
 	}
 }
@@ -171,7 +176,13 @@ type Broker struct {
 	sessionAt   time.Time
 	scaleSet    *scaleset.RunnerScaleSet
 	watched     map[string]struct{} // container IDs with a live watcher
-	runCtx      context.Context     // daemon lifecycle ctx, set by Run
+	// sessionCancel ends the current message session (watchdog refresh);
+	// nil while no session is up. refreshed records that it did.
+	sessionCancel func()
+	refreshed     bool
+	watchdogNote  string // last watchdog action, for status/dash
+	watchdogAt    time.Time
+	runCtx        context.Context // daemon lifecycle ctx, set by Run
 
 	// reconcileMu serializes reconcile passes (startup, sweeper, docker
 	// monitor and wake path may overlap).
@@ -196,6 +207,7 @@ type counters struct {
 	zombiesReclaimed atomic.Int64
 	spawnErrors      atomic.Int64
 	reconnects       atomic.Int64
+	sessionRefreshes atomic.Int64
 	// Latency accounting from GitHub's own job timestamps. Queue = job
 	// queued → assigned to a runner; duration = assigned → finished.
 	// Duration VARIANCE across identical jobs is the oversubscription
@@ -371,6 +383,7 @@ func (b *Broker) Run(ctx context.Context) error {
 	go b.sweeper(ctx)
 	go b.dockerMonitor(ctx)
 	go b.resourceSampler(ctx)
+	go b.watchdog(ctx)
 
 	// Session/listener loop with jittered backoff and sleep/wake detection.
 	backoff := time.Second
@@ -387,8 +400,10 @@ func (b *Broker) Run(ctx context.Context) error {
 		}
 		b.counters.reconnects.Add(1)
 		b.setState(Degraded)
-		if time.Since(started) > 5*time.Minute {
-			backoff = time.Second // the session was healthy for a while; reset
+		if time.Since(started) > 5*time.Minute || errors.Is(err, errSessionRefreshed) {
+			// Healthy for a while, or deliberately refreshed by the watchdog
+			// (reconnect promptly — jobs are waiting): reset.
+			backoff = time.Second
 		}
 		b.event(bus.Warn, -1, fmt.Sprintf("session ended: %v — reconnecting in %s", err, backoff.Round(time.Second)))
 
@@ -455,8 +470,21 @@ func (b *Broker) runSession(ctx context.Context) error {
 	b.setState(Active)
 	b.event(bus.Info, -1, fmt.Sprintf("connected to GitHub (scale set %q id=%d)", b.cfg.ScaleSet.Name, b.scaleSetID()))
 
-	err = lst.Run(ctx, &scaler{b: b})
+	// The session gets its own cancel so the watchdog can re-create a wedged
+	// session without touching the daemon or any container.
+	sessCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	b.mu.Lock()
+	b.sessionCancel = cancel
+	b.mu.Unlock()
+	err = lst.Run(sessCtx, &scaler{b: b})
+	b.mu.Lock()
+	b.sessionCancel = nil
+	b.mu.Unlock()
 	b.listener.Store(nil)
+	if b.takeRefreshed() && ctx.Err() == nil {
+		return errSessionRefreshed
+	}
 	return err
 }
 

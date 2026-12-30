@@ -282,3 +282,16 @@ func TestViewScaleSetModeHeaderUnchanged(t *testing.T) {
 		t.Errorf("scale-set view changed\n%s", out)
 	}
 }
+
+func TestViewShowsWatchdogNote(t *testing.T) {
+	st := testStatus()
+	st.Broker.WatchdogNote = "session refreshed: assigned jobs not received (GitHub: 4 assigned, live runners here: 0, for over 2m0s)"
+	st.Broker.WatchdogAgeSec = 75
+	out := (model{status: st, width: 200}).View()
+	if !strings.Contains(out, "watchdog: session refreshed: assigned jobs not received") || !strings.Contains(out, "1m15s ago") {
+		t.Errorf("watchdog note missing\n%s", out)
+	}
+	if out := (model{status: testStatus(), width: 200}).View(); strings.Contains(out, "watchdog:") {
+		t.Error("watchdog line rendered with no note")
+	}
+}

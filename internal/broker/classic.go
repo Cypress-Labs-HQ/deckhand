@@ -96,6 +96,7 @@ func (b *Broker) runClassic(ctx context.Context) error {
 	go b.sweeper(ctx)
 	go b.dockerMonitor(ctx)
 	go b.resourceSampler(ctx)
+	go b.watchdog(ctx)
 
 	b.event(bus.Info, -1, fmt.Sprintf("classic runners %q for labels [%s] on %s",
 		b.cfg.Classic.NamePrefix+"-s*", strings.Join(b.cfg.Classic.Labels, ", "), b.cfg.GitHub.URL))

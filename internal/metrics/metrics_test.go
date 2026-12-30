@@ -24,7 +24,7 @@ func TestRenderGolden(t *testing.T) {
 			Failed:           2,
 			ZombiesReclaimed: 1,
 			SpawnErrors:      3,
-			Reconnects:       4,
+			Reconnects:       4, SessionRefreshes: 2,
 		},
 	}
 	out := render(st)
@@ -39,6 +39,7 @@ func TestRenderGolden(t *testing.T) {
 		"deckhand_zombies_reclaimed_total 1",
 		"deckhand_spawn_errors_total 3",
 		"deckhand_session_reconnects_total 4",
+		"deckhand_session_refreshes_total 2",
 	}
 	for _, w := range want {
 		if !strings.Contains(out, w+"\n") {

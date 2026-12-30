@@ -32,6 +32,8 @@ type fakeGH struct {
 	getSetErr      error
 	createCalls    atomic.Int64
 	nextSetID      int
+	stats          *scaleset.RunnerScaleSetStatistic // GetRunnerScaleSetByID statistics
+	statsErr       error
 }
 
 func newFakeGH() *fakeGH {
@@ -80,6 +82,15 @@ func (g *fakeGH) GetRunnerScaleSet(_ context.Context, _ int, name string) (*scal
 		return nil, g.getSetErr
 	}
 	return g.scaleSets[name], nil
+}
+
+func (g *fakeGH) GetRunnerScaleSetByID(_ context.Context, id int) (*scaleset.RunnerScaleSet, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.statsErr != nil {
+		return nil, g.statsErr
+	}
+	return &scaleset.RunnerScaleSet{ID: id, Statistics: g.stats}, nil
 }
 
 func (g *fakeGH) CreateRunnerScaleSet(_ context.Context, ss *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
@@ -321,6 +332,7 @@ func testBrokerWith(t *testing.T, cfg *config.Config, paths config.Paths, build 
 		stopPollEvery:   5 * time.Millisecond,
 		resourceEvery:   time.Hour, // sampled explicitly via sampleResourcesOnce
 		classicEvery:    5 * time.Millisecond,
+		watchdogEvery:   5 * time.Millisecond,
 		cleanupRetry:    5 * time.Millisecond,
 	}
 	t.Cleanup(func() {

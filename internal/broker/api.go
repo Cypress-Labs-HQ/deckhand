@@ -36,17 +36,21 @@ type Info struct {
 	State State `json:"state"`
 	// Mode is "scaleset" or "classic"; Labels and RunnerPrefix are set in
 	// classic mode (runner names are per slot, in Status.Slots).
-	Mode          string   `json:"mode"`
-	Labels        []string `json:"labels,omitempty"`
-	RunnerPrefix  string   `json:"runner_prefix,omitempty"`
-	Paused        bool     `json:"paused"`
-	Draining      bool     `json:"draining"`
-	ScaleSetName  string   `json:"scale_set_name"`
-	ScaleSetID    int      `json:"scale_set_id"`
-	GitHubURL     string   `json:"github_url"`
-	Target        int      `json:"target"`
-	Warm          int      `json:"warm"`
-	SessionAgeSec int      `json:"session_age_sec"`
+	Mode         string   `json:"mode"`
+	Labels       []string `json:"labels,omitempty"`
+	RunnerPrefix string   `json:"runner_prefix,omitempty"`
+	// WatchdogNote is the watchdog's last action (e.g. "session refreshed:
+	// assigned jobs not received"); WatchdogAgeSec is how long ago.
+	WatchdogNote   string `json:"watchdog_note,omitempty"`
+	WatchdogAgeSec int    `json:"watchdog_age_sec,omitempty"`
+	Paused         bool   `json:"paused"`
+	Draining       bool   `json:"draining"`
+	ScaleSetName   string `json:"scale_set_name"`
+	ScaleSetID     int    `json:"scale_set_id"`
+	GitHubURL      string `json:"github_url"`
+	Target         int    `json:"target"`
+	Warm           int    `json:"warm"`
+	SessionAgeSec  int    `json:"session_age_sec"`
 }
 
 type DockerStatus struct {
@@ -59,6 +63,7 @@ type CounterValues struct {
 	ZombiesReclaimed int64 `json:"zombies_reclaimed"`
 	SpawnErrors      int64 `json:"spawn_errors"`
 	Reconnects       int64 `json:"reconnects"`
+	SessionRefreshes int64 `json:"session_refreshes"`
 	// Latency accounting (ms) from GitHub's job timestamps; consumers derive
 	// averages from sum/count, and min vs max duration exposes the
 	// contention-variance health signal.
@@ -93,6 +98,10 @@ func (b *Broker) Status() Status {
 	if !b.sessionAt.IsZero() && b.state == Active {
 		st.SessionAgeSec = int(time.Since(b.sessionAt).Seconds())
 	}
+	if b.watchdogNote != "" {
+		st.WatchdogNote = b.watchdogNote
+		st.WatchdogAgeSec = int(time.Since(b.watchdogAt).Seconds())
+	}
 	dockerOK := !b.dockerDown
 	b.mu.Unlock()
 	b.resMu.Lock()
@@ -115,6 +124,7 @@ func (b *Broker) Status() Status {
 			ZombiesReclaimed: b.counters.zombiesReclaimed.Load(),
 			SpawnErrors:      b.counters.spawnErrors.Load(),
 			Reconnects:       b.counters.reconnects.Load(),
+			SessionRefreshes: b.counters.sessionRefreshes.Load(),
 			QueueMsSum:       b.counters.queueMsSum.Load(),
 			QueueCount:       b.counters.queueCount.Load(),
 			DurationMsSum:    b.counters.durMsSum.Load(),
