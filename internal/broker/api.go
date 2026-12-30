@@ -33,15 +33,20 @@ type ResourceUsage struct {
 }
 
 type Info struct {
-	State         State  `json:"state"`
-	Paused        bool   `json:"paused"`
-	Draining      bool   `json:"draining"`
-	ScaleSetName  string `json:"scale_set_name"`
-	ScaleSetID    int    `json:"scale_set_id"`
-	GitHubURL     string `json:"github_url"`
-	Target        int    `json:"target"`
-	Warm          int    `json:"warm"`
-	SessionAgeSec int    `json:"session_age_sec"`
+	State State `json:"state"`
+	// Mode is "scaleset" or "classic"; Labels and RunnerPrefix are set in
+	// classic mode (runner names are per slot, in Status.Slots).
+	Mode          string   `json:"mode"`
+	Labels        []string `json:"labels,omitempty"`
+	RunnerPrefix  string   `json:"runner_prefix,omitempty"`
+	Paused        bool     `json:"paused"`
+	Draining      bool     `json:"draining"`
+	ScaleSetName  string   `json:"scale_set_name"`
+	ScaleSetID    int      `json:"scale_set_id"`
+	GitHubURL     string   `json:"github_url"`
+	Target        int      `json:"target"`
+	Warm          int      `json:"warm"`
+	SessionAgeSec int      `json:"session_age_sec"`
 }
 
 type DockerStatus struct {
@@ -71,6 +76,7 @@ func (b *Broker) Status() Status {
 		State:        b.state,
 		Paused:       b.paused,
 		Draining:     b.draining,
+		Mode:         string(config.ModeScaleSet),
 		ScaleSetName: b.cfg.ScaleSet.Name,
 		GitHubURL:    b.cfg.GitHub.URL,
 		Target:       b.slots.Target(),
@@ -78,6 +84,11 @@ func (b *Broker) Status() Status {
 	}
 	if b.scaleSet != nil {
 		st.ScaleSetID = b.scaleSet.ID
+	}
+	if b.cfg.IsClassic() {
+		st.Mode = string(config.ModeClassic)
+		st.Labels = append([]string(nil), b.cfg.Classic.Labels...)
+		st.RunnerPrefix = b.cfg.Classic.NamePrefix
 	}
 	if !b.sessionAt.IsZero() && b.state == Active {
 		st.SessionAgeSec = int(time.Since(b.sessionAt).Seconds())

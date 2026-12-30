@@ -3,8 +3,11 @@ package config
 import (
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
+
+	"github.com/roark-dev/deckhand/internal/ghrest"
 )
 
 // Mode selects how deckhand registers runners with GitHub.
@@ -114,4 +117,30 @@ func (c *Config) validateClassic() error {
 		return fmt.Errorf("github.url %q: mode: classic supports an org or repo URL", c.GitHub.URL)
 	}
 	return nil
+}
+
+// ClassicClient builds the REST client classic mode registers runners with,
+// using the configured credential (gh CLI / PAT / GitHub App).
+func (c *Config) ClassicClient() (*ghrest.Client, error) {
+	var ts ghrest.TokenSource
+	if app := c.GitHub.Auth.App; app != nil {
+		key, err := os.ReadFile(app.PrivateKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("github.auth.app.private_key_file: %w", err)
+		}
+		base, err := ghrest.APIBase(c.GitHub.URL)
+		if err != nil {
+			return nil, err
+		}
+		if ts, err = ghrest.NewAppTokenSource(base, app.ClientID, app.InstallationID, key); err != nil {
+			return nil, err
+		}
+	} else {
+		token, err := c.ResolveToken()
+		if err != nil {
+			return nil, err
+		}
+		ts = ghrest.StaticToken(token)
+	}
+	return ghrest.New(c.GitHub.URL, ts)
 }
