@@ -110,6 +110,86 @@ metrics:
   listen: 127.0.0.1:9642   # optional Prometheus endpoint
 ```
 
+## Sharing one label across machines (classic mode)
+
+A runner scale set is a single routing target: GitHub commits a queued job
+to one scale set when it queues it. If two people each run deckhand with a
+scale set labeled `bookbuilder` and the chosen one's machine is asleep, the
+job waits for that machine — the other one never sees it.
+
+**Classic mode** registers each slot as an ephemeral, single-job classic
+self-hosted runner instead. GitHub hands a queued job to *any* online, idle
+runner whose labels match and skips offline ones, so several machines can
+serve one label with natural failover. Everything else — slots, ephemeral
+containers, the pinned image, CPU pinning, caches, `status`/`dash` — is the
+same.
+
+| Use | When |
+|---|---|
+| `mode: scaleset` (default) | One machine serves a label. Fewest GitHub registrations; job lifecycle comes straight from GitHub's message stream. |
+| `mode: classic` | Several machines (people) serve the **same** label and a job should go to whoever is online. |
+
+Two people sharing `bookbuilder` each add this to their own instance config
+(only `name_prefix` differs — it **must** be unique per machine):
+
+```yaml
+mode: classic
+classic:
+  labels: [bookbuilder]   # what `runs-on:` references
+  name_prefix: ben        # Andrew uses `andrew`; runners are named ben-s0-1a2b3c4d …
+github:
+  url: https://github.com/my-org/my-repo
+  auth: {gh: true}
+# no scale_set: block in classic mode (and no slots.warm — every idle
+# classic runner is already warm)
+```
+
+Workflows use the label alone: `runs-on: bookbuilder`. Just-in-time classic
+runners carry exactly the configured labels — no implicit `self-hosted` /
+`Linux` / `X64` — so `runs-on: [self-hosted, bookbuilder]` would not match.
+
+Switching an existing label from scale sets to classic: **delete the old
+scale set(s) carrying that label first** (on every machine). A scale set
+still registered with the label can keep claiming jobs even while its
+listener is offline — the very failure classic mode avoids.
+
+How classic mode behaves:
+
+- Each slot mints a JIT runner config (`POST …/actions/runners/generate-jitconfig`,
+  Default runner group) and starts one container; the runner takes one job,
+  exits, the slot is reaped and a fresh runner registered.
+- Job start/finish come from the runner's own log (`Running job: …`,
+  `… completed with result: …`), since there is no message stream.
+- `pause`, `drain` and `stop` deregister idle runners (registration first —
+  GitHub refuses to delete a runner that was just handed a job, so a job is
+  never killed by a cull), letting GitHub route queued jobs to the other
+  machines.
+- On startup deckhand deletes **only** its own stale registrations: offline,
+  not busy, not tracked locally, and named exactly `<name_prefix>-s<N>-<8 hex>`.
+  Other people's runners (and longer prefixes like `bennett`) never match.
+- `deckhand doctor` mints (and discards) a registration token to prove the
+  credential can register runners, and lists this machine's runners.
+- Same token permissions as scale sets: repo **Administration: read/write**
+  (or org **Self-hosted runners: read/write**); gh CLI, PAT and GitHub App
+  auth all work.
+
+## Watchdog
+
+deckhand cross-checks GitHub's view against its own every 30s:
+
+- **Scale-set mode:** if the scale set's statistics show more assigned jobs
+  than deckhand has live runners — with free slots to run them — for longer
+  than `watchdog.after` (default 2m), the message session is re-created (a
+  wedged long-poll, e.g. on a flaky or HTTPS-intercepting network, otherwise
+  strands those jobs until a restart). Running jobs are untouched.
+- **Classic mode:** a registered runner still offline on GitHub after
+  `watchdog.after` is reported once — that machine can't reach GitHub; jobs
+  go to the other machines meanwhile.
+
+`status` and `dash` show the last action (e.g. `watchdog: session refreshed:
+assigned jobs not received …`); `deckhand_session_refreshes_total` counts
+refreshes. Tune or disable with `watchdog: {after: 5m}` / `{disabled: true}`.
+
 ## How it works
 
 ```
@@ -193,6 +273,7 @@ rules, enforced or defaulted by deckhand:
 | A slot's container logs | `deckhand logs 2 --tail 200` |
 | Free a wedged slot | `deckhand reclaim 2` |
 | Health checks | `deckhand doctor` |
+| Share a label across machines | `mode: classic` (see above) |
 
 Run at login: `templates/com.deckhand.daemon.plist` (macOS launchd) or
 `templates/deckhand.service` (systemd).

@@ -1,6 +1,12 @@
 package config
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -157,5 +163,47 @@ classic: {labels: [a, b], name_prefix: ben-laptop_2}
 `))
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The shipped reference config must load (and stay scale-set by default).
+func TestExampleConfigLoads(t *testing.T) {
+	cfg, err := Load("../../examples/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IsClassic() {
+		t.Fatal("example config should default to scale-set mode")
+	}
+}
+
+func TestClassicClientCredentials(t *testing.T) {
+	cfg, err := Load(writeConfig(t, classicBase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.ClassicClient(); err != nil {
+		t.Fatalf("token auth: %v", err)
+	}
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "app.pem")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.GitHub.Auth = Auth{App: &App{ClientID: "Iv1.x", InstallationID: 1, PrivateKeyFile: keyPath}}
+	if _, err := cfg.ClassicClient(); err != nil {
+		t.Fatalf("app auth: %v", err)
+	}
+	cfg.GitHub.Auth.App.PrivateKeyFile = filepath.Join(t.TempDir(), "missing.pem")
+	if _, err := cfg.ClassicClient(); err == nil {
+		t.Fatal("missing app key accepted")
+	}
+	cfg.GitHub.Auth = Auth{TokenEnv: "DECKHAND_TEST_UNSET_TOKEN_ENV"}
+	if _, err := cfg.ClassicClient(); err == nil {
+		t.Fatal("unresolvable token accepted")
 	}
 }

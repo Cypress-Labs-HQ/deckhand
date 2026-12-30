@@ -29,6 +29,17 @@ github:
     #   installation_id: 12345678
     #   private_key_file: /Users/me/.deckhand/app.pem
 
+# Runner mode. "scaleset" (default): one runner scale set for this machine.
+# "classic": every slot is an ephemeral classic self-hosted runner, so
+# several machines can serve the SAME label and a queued job goes to
+# whichever is online (see README "Sharing one label across machines").
+# mode: classic
+# classic:
+#   labels: [bookbuilder]   # runs-on: bookbuilder (the label alone)
+#   name_prefix: ben        # UNIQUE per machine; startup cleanup only
+#                           # touches stale runners named <prefix>-s<N>-<hex>
+# (classic mode takes no scale_set: block and no slots.warm)
+
 scale_set:
   # The name workflows reference: `runs-on: deckhand`. Also the runner name
   # prefix and the label.
@@ -83,3 +94,11 @@ runner:
 metrics:
   # Optional Prometheus text endpoint. Empty = disabled.
   # listen: 127.0.0.1:9642
+
+watchdog:
+  # Scale-set mode: re-create the message session when GitHub shows more
+  # assigned jobs than deckhand is running (with free slots) for this long.
+  # Classic mode: warn when a registered runner stays offline this long.
+  # Default 2m, minimum 30s.
+  # after: 2m
+  # disabled: false
