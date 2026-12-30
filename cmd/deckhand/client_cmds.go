@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -37,7 +38,13 @@ func printStatus(st *broker.Status) {
 	if !st.Docker.OK {
 		docker = "DOWN"
 	}
-	fmt.Printf("broker: %-18s scale set: %q (id %d)  slots: %d  docker: %s\n", mode, b.ScaleSetName, b.ScaleSetID, b.Target, docker)
+	classic := b.Mode == "classic"
+	if classic {
+		fmt.Printf("broker: %-18s mode: classic  labels: %s  runners: %s-s*  slots: %d  docker: %s\n",
+			mode, strings.Join(b.Labels, ","), b.RunnerPrefix, b.Target, docker)
+	} else {
+		fmt.Printf("broker: %-18s mode: scaleset  scale set: %q (id %d)  slots: %d  docker: %s\n", mode, b.ScaleSetName, b.ScaleSetID, b.Target, docker)
+	}
 	fmt.Printf("github: %s\n\n", b.GitHubURL)
 	for _, s := range st.Slots {
 		line := string(s.State)
@@ -46,6 +53,9 @@ func printStatus(st *broker.Status) {
 			line = fmt.Sprintf("BUSY  %s  (%s, %s)", s.Job.DisplayName, s.Job.Repo, time.Since(s.Job.StartedAt).Round(time.Second))
 		case s.State == slots.Errored:
 			line = "ERROR " + s.Err
+		}
+		if s.RunnerName != "" {
+			line += "  [" + s.RunnerName + "]"
 		}
 		fmt.Printf("  slot %-2d %s\n", s.Index, line)
 	}

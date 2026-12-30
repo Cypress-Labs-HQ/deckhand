@@ -22,7 +22,7 @@ func cachesProvider() (*runner.Provider, error) {
 	}
 	return runner.New(runner.Options{
 		Image:        cfg.Runner.Image,
-		ScaleSetName: cfg.ScaleSet.Name,
+		ScaleSetName: cfg.ContainerScope(),
 		ToolCache:    cfg.Runner.ToolCacheEnabled(),
 		CachePaths:   cfg.Runner.CachePaths,
 	})

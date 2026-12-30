@@ -113,6 +113,9 @@ func (b *Broker) runClassic(ctx context.Context) error {
 				b.event(bus.Warn, -1, fmt.Sprintf("stale runner cleanup failed: %v — retrying", err))
 			} else {
 				cleaned = true
+				b.mu.Lock()
+				b.sessionAt = time.Now() // "connected" age in the dash
+				b.mu.Unlock()
 				b.setState(Active)
 			}
 		}

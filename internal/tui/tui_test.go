@@ -221,14 +221,14 @@ func TestRenderSlotAllStates(t *testing.T) {
 		slots.Draining: "draining",
 	}
 	for state, want := range cases {
-		got, _, _ := slotCell(slots.Slot{State: state})
+		got, _, _ := slotCell(slots.Slot{State: state}, false)
 		if !strings.Contains(got, want) {
 			t.Errorf("state %s renders %q, want to contain %q", state, got, want)
 		}
 	}
 	// Drain-marked slots carry a visible marker so a ready-but-leaving
 	// runner is distinguishable from a plain ready one.
-	if got, _, _ := slotCell(slots.Slot{State: slots.Ready, Drain: true}); got != "ready*" {
+	if got, _, _ := slotCell(slots.Slot{State: slots.Ready, Drain: true}, false); got != "ready*" {
 		t.Errorf("drain-marked ready slot renders %q, want ready*", got)
 	}
 }
@@ -257,3 +257,28 @@ func TestAgeOrDash(t *testing.T) {
 type errFake string
 
 func (e errFake) Error() string { return string(e) }
+
+func TestViewClassicModeShowsLabelsAndRunnerNames(t *testing.T) {
+	st := testStatus()
+	st.Broker.Mode = "classic"
+	st.Broker.ScaleSetName = ""
+	st.Broker.Labels = []string{"bookbuilder", "big"}
+	st.Broker.RunnerPrefix = "ben"
+	st.Slots = append(st.Slots, slots.Slot{Index: 2, State: slots.Ready, RunnerName: "ben-s2-abcd1234", Since: time.Now()})
+	out := (model{status: st, width: 140}).View()
+	for _, want := range []string{"classic runners", "labels bookbuilder, big", "ben-s2-abcd1234", "waiting for a job"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("classic view missing %q\n%s", want, out)
+		}
+	}
+}
+
+func TestViewScaleSetModeHeaderUnchanged(t *testing.T) {
+	st := testStatus()
+	st.Broker.Mode = "scaleset"
+	st.Slots = append(st.Slots, slots.Slot{Index: 2, State: slots.Ready, RunnerName: "deckhand-s2-abcd1234", Since: time.Now()})
+	out := (model{status: st, width: 140}).View()
+	if strings.Contains(out, "classic") || strings.Contains(out, "deckhand-s2-abcd1234") {
+		t.Errorf("scale-set view changed\n%s", out)
+	}
+}

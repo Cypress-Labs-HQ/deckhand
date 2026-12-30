@@ -61,7 +61,11 @@ var initCmd = &cobra.Command{
 			detected := config.DetectGitHubURL(".")
 			if detected == "" || detected == existing.GitHub.URL {
 				fmt.Printf("already configured for %s (%s)\n", existing.GitHub.URL, paths.ConfigFile)
-				fmt.Println("nothing to do — next: `deckhand service install`, then `runs-on: " + existing.ScaleSet.Name + "`")
+				runsOn := existing.ScaleSet.Name
+				if existing.IsClassic() {
+					runsOn = existing.Classic.Labels[0]
+				}
+				fmt.Println("nothing to do — next: `deckhand service install`, then `runs-on: " + runsOn + "`")
 				return nil
 			}
 			// With per-repo instances this only happens under an explicit
@@ -246,7 +250,7 @@ var doctorCmd = &cobra.Command{
 			return errors.New("doctor found problems")
 		}
 
-		prov, err := runner.New(runner.Options{Image: cfg.Runner.Image, ScaleSetName: cfg.ScaleSet.Name})
+		prov, err := runner.New(runner.Options{Image: cfg.Runner.Image, ScaleSetName: cfg.ContainerScope()})
 		if err == nil {
 			pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err = prov.Ping(pingCtx)
@@ -286,6 +290,16 @@ var doctorCmd = &cobra.Command{
 			default:
 				check(fmt.Sprintf("cpu budget (%d slots × %d cpus ≤ %d host CPUs)", cfg.Slots.Count, cfg.Slots.CPUsPerSlot, ncpu), nil)
 			}
+		}
+
+		if cfg.IsClassic() {
+			classicDoctor(ctx, cfg, check)
+			colimaPosture(check)
+			if failed {
+				return errors.New("doctor found problems")
+			}
+			fmt.Println("all good")
+			return nil
 		}
 
 		ghErr := func() error {
@@ -351,5 +365,52 @@ func colimaPosture(check func(string, error)) {
 		check("colima mount posture", fmt.Errorf("the VM can see %s — with permissive mounts, job code that reaches the docker socket can read host credentials; restrict mounts in ~/.colima/default/colima.yaml (see templates/colima.yaml)", strings.Join(exposed, ", ")))
 	} else {
 		check("colima mount posture (host credentials hidden)", nil)
+	}
+}
+
+// classicDoctor proves the credential can register classic runners (by
+// minting — and discarding — a registration token, which has no side
+// effects) and lists this machine's registered runners.
+func classicDoctor(ctx context.Context, cfg *config.Config, check func(string, error)) {
+	fmt.Printf("  · mode: classic — labels %s, runners %s-s*\n", strings.Join(cfg.Classic.Labels, ", "), cfg.Classic.NamePrefix)
+	client, err := cfg.ClassicClient()
+	if err != nil {
+		check("github classic-runner API access", err)
+		return
+	}
+	ghCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	_, err = client.RegistrationToken(ghCtx)
+	check("github: credential can register runners (registration token minted)", err)
+	if err != nil {
+		return
+	}
+	list, err := client.ListRunners(ghCtx)
+	check("github: list self-hosted runners", err)
+	if err != nil {
+		return
+	}
+	prefix := cfg.Classic.NamePrefix + "-s"
+	var mine, others []string
+	for _, r := range list {
+		state := r.Status
+		if r.Busy {
+			state += ", busy"
+		}
+		entry := fmt.Sprintf("%s (%s)", r.Name, state)
+		if strings.HasPrefix(r.Name, prefix) {
+			mine = append(mine, entry)
+		} else {
+			others = append(others, entry)
+		}
+	}
+	if len(mine) == 0 {
+		fmt.Println("  · no runners registered by this machine yet")
+	}
+	for _, m := range mine {
+		fmt.Println("  · this machine: " + m)
+	}
+	if len(others) > 0 {
+		fmt.Printf("  · %d other runner(s) on the target: %s\n", len(others), strings.Join(others, ", "))
 	}
 }
