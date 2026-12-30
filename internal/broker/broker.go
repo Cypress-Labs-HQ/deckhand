@@ -50,11 +50,26 @@ var ErrScaleSetConflict = errors.New("scale set exists but is not owned by this 
 // GetRunnerScaleSet return (nil, nil) when nothing matches — nil results MUST
 // be handled, and only a non-nil error means the probe itself failed.
 type ghAPI interface {
+	runnerAPI
+	scaleSetAPI
+}
+
+// runnerAPI is the per-runner slice (mint, look up, deregister) that spawn,
+// cull, zombie and stop paths use. Classic mode satisfies it over the REST
+// API (classicRunners), so those paths are shared by both modes.
+type runnerAPI interface {
 	GenerateJitRunnerConfig(ctx context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, scaleSetID int) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
 	GetRunnerByName(ctx context.Context, runnerName string) (*scaleset.RunnerReference, error)
 	RemoveRunner(ctx context.Context, runnerID int64) error
+}
+
+// scaleSetAPI finds or creates the scale set entity (scale-set mode only).
+type scaleSetAPI interface {
 	GetRunnerGroupByName(ctx context.Context, runnerGroup string) (*scaleset.RunnerGroup, error)
 	GetRunnerScaleSet(ctx context.Context, runnerGroupID int, name string) (*scaleset.RunnerScaleSet, error)
+	// GetRunnerScaleSetByID carries live Statistics (the watchdog's
+	// out-of-band view of assigned jobs).
+	GetRunnerScaleSetByID(ctx context.Context, runnerScaleSetID int) (*scaleset.RunnerScaleSet, error)
 	CreateRunnerScaleSet(ctx context.Context, ss *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error)
 }
 
@@ -89,6 +104,9 @@ type timings struct {
 	wakeSlack       time.Duration // extra wall-clock beyond planned sleep = suspend
 	stopPollEvery   time.Duration // drain-stop completion poll cadence
 	resourceEvery   time.Duration // CPU/memory usage sampling cadence
+	classicEvery    time.Duration // classic-mode converge + job-detection cadence
+	watchdogEvery   time.Duration // health watchdog cadence (threshold is config)
+	cleanupRetry    time.Duration // classic-mode stale-runner cleanup retry cadence
 }
 
 func defaultTimings() timings {
@@ -104,6 +122,9 @@ func defaultTimings() timings {
 		wakeSlack:       30 * time.Second,
 		stopPollEvery:   2 * time.Second,
 		resourceEvery:   2 * time.Second,
+		classicEvery:    2 * time.Second,
+		watchdogEvery:   30 * time.Second,
+		cleanupRetry:    time.Minute,
 	}
 }
 
@@ -133,7 +154,13 @@ type Broker struct {
 
 	slots    *slots.Manager
 	provider containerProvider
-	gh       ghAPI
+	gh       runnerAPI
+	ss       scaleSetAPI // nil in classic mode
+	// classic is the REST client in classic mode (nil in scale-set mode).
+	classic classicAPI
+	// kick wakes the classic-mode convergence loop (buffered; poke sends
+	// without blocking, so scale-set mode simply never drains it).
+	kick chan struct{}
 	// sessions mints message-session clients; nil in unit tests (which never
 	// run sessions).
 	sessions *scaleset.Client
@@ -149,7 +176,13 @@ type Broker struct {
 	sessionAt   time.Time
 	scaleSet    *scaleset.RunnerScaleSet
 	watched     map[string]struct{} // container IDs with a live watcher
-	runCtx      context.Context     // daemon lifecycle ctx, set by Run
+	// sessionCancel ends the current message session (watchdog refresh);
+	// nil while no session is up. refreshed records that it did.
+	sessionCancel func()
+	refreshed     bool
+	watchdogNote  string // last watchdog action, for status/dash
+	watchdogAt    time.Time
+	runCtx        context.Context // daemon lifecycle ctx, set by Run
 
 	// reconcileMu serializes reconcile passes (startup, sweeper, docker
 	// monitor and wake path may overlap).
@@ -174,6 +207,7 @@ type counters struct {
 	zombiesReclaimed atomic.Int64
 	spawnErrors      atomic.Int64
 	reconnects       atomic.Int64
+	sessionRefreshes atomic.Int64
 	// Latency accounting from GitHub's own job timestamps. Queue = job
 	// queued → assigned to a runner; duration = assigned → finished.
 	// Duration VARIANCE across identical jobs is the oversubscription
@@ -188,13 +222,9 @@ type counters struct {
 }
 
 func New(cfg *config.Config, paths config.Paths, logger *slog.Logger, eventBus *bus.Bus, takeover bool) (*Broker, error) {
-	client, err := cfg.ScalesetClient()
-	if err != nil {
-		return nil, err
-	}
 	provider, err := runner.New(runner.Options{
 		Image:                    cfg.Runner.Image,
-		ScaleSetName:             cfg.ScaleSet.Name,
+		ScaleSetName:             cfg.ContainerScope(),
 		ExposeDockerSocket:       cfg.Runner.ExposeDockerSocket,
 		Env:                      cfg.Runner.Env,
 		MemoryBytes:              int64(cfg.Runner.MemoryMB) << 20,
@@ -203,6 +233,17 @@ func New(cfg *config.Config, paths config.Paths, logger *slog.Logger, eventBus *
 		CachePaths:               cfg.Runner.CachePaths,
 		AllowPrivilegeEscalation: !cfg.Runner.NoNewPrivilegesEnabled(),
 	})
+	if err != nil {
+		return nil, err
+	}
+	if cfg.IsClassic() {
+		api, err := cfg.ClassicClient()
+		if err != nil {
+			return nil, err
+		}
+		return newClassicBroker(cfg, paths, logger, eventBus, provider, api), nil
+	}
+	client, err := cfg.ScalesetClient()
 	if err != nil {
 		return nil, err
 	}
@@ -221,6 +262,8 @@ func newBroker(cfg *config.Config, paths config.Paths, logger *slog.Logger, even
 		bus:      eventBus,
 		provider: provider,
 		gh:       gh,
+		ss:       gh,
+		kick:     make(chan struct{}, 1),
 		tm:       defaultTimings(),
 		state:    Starting,
 		watched:  make(map[string]struct{}),
@@ -308,6 +351,9 @@ func (b *Broker) Run(ctx context.Context) error {
 	if !isDigestPinned(b.cfg.Runner.Image) {
 		b.event(bus.Warn, -1, fmt.Sprintf("runner.image %q is a mutable tag — pin a digest (image@sha256:...) for supply-chain safety", b.cfg.Runner.Image))
 	}
+	if b.cfg.IsClassic() {
+		return b.runClassic(ctx)
+	}
 
 	// A transient GitHub error at startup must not crash-loop the daemon
 	// (only an ownership conflict is fatal — that needs a human decision).
@@ -337,6 +383,7 @@ func (b *Broker) Run(ctx context.Context) error {
 	go b.sweeper(ctx)
 	go b.dockerMonitor(ctx)
 	go b.resourceSampler(ctx)
+	go b.watchdog(ctx)
 
 	// Session/listener loop with jittered backoff and sleep/wake detection.
 	backoff := time.Second
@@ -353,8 +400,10 @@ func (b *Broker) Run(ctx context.Context) error {
 		}
 		b.counters.reconnects.Add(1)
 		b.setState(Degraded)
-		if time.Since(started) > 5*time.Minute {
-			backoff = time.Second // the session was healthy for a while; reset
+		if time.Since(started) > 5*time.Minute || errors.Is(err, errSessionRefreshed) {
+			// Healthy for a while, or deliberately refreshed by the watchdog
+			// (reconnect promptly — jobs are waiting): reset.
+			backoff = time.Second
 		}
 		b.event(bus.Warn, -1, fmt.Sprintf("session ended: %v — reconnecting in %s", err, backoff.Round(time.Second)))
 
@@ -421,8 +470,21 @@ func (b *Broker) runSession(ctx context.Context) error {
 	b.setState(Active)
 	b.event(bus.Info, -1, fmt.Sprintf("connected to GitHub (scale set %q id=%d)", b.cfg.ScaleSet.Name, b.scaleSetID()))
 
-	err = lst.Run(ctx, &scaler{b: b})
+	// The session gets its own cancel so the watchdog can re-create a wedged
+	// session without touching the daemon or any container.
+	sessCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	b.mu.Lock()
+	b.sessionCancel = cancel
+	b.mu.Unlock()
+	err = lst.Run(sessCtx, &scaler{b: b})
+	b.mu.Lock()
+	b.sessionCancel = nil
+	b.mu.Unlock()
 	b.listener.Store(nil)
+	if b.takeRefreshed() && ctx.Err() == nil {
+		return errSessionRefreshed
+	}
 	return err
 }
 
@@ -432,7 +494,7 @@ func (b *Broker) runSession(ctx context.Context) error {
 func (b *Broker) ensureScaleSet(ctx context.Context) error {
 	groupID := 1 // GitHub's ID for the "default" runner group
 	if b.cfg.ScaleSet.RunnerGroup != scaleset.DefaultRunnerGroup {
-		group, err := b.gh.GetRunnerGroupByName(ctx, b.cfg.ScaleSet.RunnerGroup)
+		group, err := b.ss.GetRunnerGroupByName(ctx, b.cfg.ScaleSet.RunnerGroup)
 		if err != nil {
 			return fmt.Errorf("runner group %q: %w", b.cfg.ScaleSet.RunnerGroup, err)
 		}
@@ -442,7 +504,7 @@ func (b *Broker) ensureScaleSet(ctx context.Context) error {
 		groupID = group.ID
 	}
 
-	existing, err := b.gh.GetRunnerScaleSet(ctx, groupID, b.cfg.ScaleSet.Name)
+	existing, err := b.ss.GetRunnerScaleSet(ctx, groupID, b.cfg.ScaleSet.Name)
 	if err != nil {
 		// Transient lookup failure: NEVER fall through to create — the
 		// duplicate-name failure would look fatal and mask the real cause.
@@ -467,7 +529,7 @@ func (b *Broker) ensureScaleSet(ctx context.Context) error {
 		}
 		labels = append(labels, scaleset.Label{Name: l, Type: "User"})
 	}
-	created, err := b.gh.CreateRunnerScaleSet(ctx, &scaleset.RunnerScaleSet{
+	created, err := b.ss.CreateRunnerScaleSet(ctx, &scaleset.RunnerScaleSet{
 		Name:          b.cfg.ScaleSet.Name,
 		RunnerGroupID: groupID,
 		Labels:        labels,
@@ -807,10 +869,15 @@ func (b *Broker) effectiveCap() int {
 	return b.slots.Capacity()
 }
 
-// poke pushes the current capacity to the live listener.
+// poke pushes the current capacity to the live listener (scale-set mode) and
+// wakes the converge loop (classic mode).
 func (b *Broker) poke() {
 	if lst := b.listener.Load(); lst != nil {
 		lst.SetMaxRunners(b.effectiveCap())
+	}
+	select {
+	case b.kick <- struct{}{}:
+	default:
 	}
 }
 

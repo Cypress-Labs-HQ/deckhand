@@ -232,9 +232,20 @@ func (m model) View() string {
 	fmt.Fprintf(&b, "%s  %s\n", titleStyle.Render("deckhand"), strings.Join(chips, "  "))
 	// Header: which repo/org this daemon serves and how long the GitHub
 	// connection has been up.
+	classic := br.Mode == "classic"
+	mode := ""
+	if classic {
+		// Classic runners share labels across machines; say which ones this
+		// machine serves (scale-set mode keeps its header as is).
+		mode = fmt.Sprintf("  ·  classic runners %s-s*  ·  labels %s", br.RunnerPrefix, strings.Join(br.Labels, ", "))
+	}
 	fmt.Fprintf(&b, "%s\n", dimStyle.Render(fmt.Sprintf(
-		"serving %s  ·  connected %s",
-		strings.TrimPrefix(br.GitHubURL, "https://github.com/"), ageOrDash(br.SessionAgeSec))))
+		"serving %s%s  ·  connected %s",
+		strings.TrimPrefix(br.GitHubURL, "https://github.com/"), mode, ageOrDash(br.SessionAgeSec))))
+	if br.WatchdogNote != "" {
+		fmt.Fprintf(&b, "%s\n", warnStyle.Render(fmt.Sprintf("watchdog: %s (%s ago)",
+			sanitizeCell(br.WatchdogNote), ageOrDash(br.WatchdogAgeSec))))
+	}
 	// Aggregate CPU/memory in use across all running slots, against the host
 	// totals (sampled off a background ticker in the daemon).
 	if r := st.Resources; r.OK && r.CPUCores > 0 && r.MemTotalBytes > 0 {
@@ -261,7 +272,7 @@ func (m model) View() string {
 	rows := make([]rendered, 0, len(st.Slots))
 	jobW := len("JOB")
 	for _, s := range st.Slots {
-		stateText, stateStyle, job := slotCell(s)
+		stateText, stateStyle, job := slotCell(s, classic)
 		elapsed := time.Since(s.Since).Round(time.Second).String()
 		if s.State == slots.Running && s.Job != nil {
 			elapsed = time.Since(s.Job.StartedAt).Round(time.Second).String()
@@ -327,7 +338,9 @@ type jobCol struct {
 
 // slotCell returns the STATE cell's plain text (padded by the caller, THEN
 // styled — see the table comment), its style, and the JOB/REPO columns.
-func slotCell(s slots.Slot) (string, lipgloss.Style, jobCol) {
+// showRunner names an idle runner (classic mode: the registered runner other
+// machines' operators see in GitHub's runner list).
+func slotCell(s slots.Slot, showRunner bool) (string, lipgloss.Style, jobCol) {
 	stateText := string(s.State)
 	if s.Drain && s.State != slots.Draining {
 		stateText += "*" // drain-marked: finishes its work, then removed
@@ -339,7 +352,11 @@ func slotCell(s slots.Slot) (string, lipgloss.Style, jobCol) {
 		}
 		return "busy", busyStyle, jobCol{}
 	case slots.Ready:
-		return stateText, okStyle, jobCol{text: "waiting for a job", style: dimStyle}
+		text := "waiting for a job"
+		if showRunner && s.RunnerName != "" {
+			text += " (" + sanitizeCell(s.RunnerName) + ")"
+		}
+		return stateText, okStyle, jobCol{text: text, style: dimStyle}
 	case slots.Starting:
 		return stateText, warnStyle, jobCol{}
 	case slots.Reaping:

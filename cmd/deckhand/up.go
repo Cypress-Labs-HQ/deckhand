@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -35,8 +36,9 @@ func init() {
 var upCmd = &cobra.Command{
 	Use:   "up",
 	Short: "Run the deckhand daemon (foreground)",
-	Long: `Runs the daemon: registers/attaches the runner scale set, listens for
-queued jobs and runs them in ephemeral containers. Run it under launchd or
+	Long: `Runs the daemon: registers/attaches the runner scale set (or, in
+mode: classic, one ephemeral classic runner per slot), receives queued jobs
+and runs them in ephemeral containers. Run it under launchd or
 systemd for background operation (templates/ in the repo).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadConfig()
@@ -98,7 +100,12 @@ systemd for background operation (templates/ in the repo).`,
 			}()
 		}
 
-		fmt.Fprintf(os.Stderr, "deckhand %s — scale set %q on %s, %d slot(s)\n", version, cfg.ScaleSet.Name, cfg.GitHub.URL, cfg.Slots.Count)
+		if cfg.IsClassic() {
+			fmt.Fprintf(os.Stderr, "deckhand %s — classic runners %s-s* (labels %s) on %s, %d slot(s)\n",
+				version, cfg.Classic.NamePrefix, strings.Join(cfg.Classic.Labels, ","), cfg.GitHub.URL, cfg.Slots.Count)
+		} else {
+			fmt.Fprintf(os.Stderr, "deckhand %s — scale set %q on %s, %d slot(s)\n", version, cfg.ScaleSet.Name, cfg.GitHub.URL, cfg.Slots.Count)
+		}
 		fmt.Fprintf(os.Stderr, "dashboard: `deckhand dash` (in another terminal)\n")
 		return b.Run(ctx)
 	},

@@ -22,6 +22,7 @@ floor_for() {
     internal/config) echo 70 ;;
     internal/control) echo 70 ;;
     internal/githubauth) echo 75 ;;
+    internal/ghrest) echo 85 ;;
     internal/metrics) echo 60 ;;
     internal/slots) echo 90 ;;
     internal/tui) echo 35 ;;

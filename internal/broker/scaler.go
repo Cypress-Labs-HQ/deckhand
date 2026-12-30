@@ -111,28 +111,7 @@ func (s *scaler) HandleJobCompleted(ctx context.Context, job *scaleset.JobComple
 		// inflates. Track min/max so variance across identical jobs — the
 		// oversubscription health signal — is visible without histograms.
 		if !job.RunnerAssignTime.IsZero() && !job.FinishTime.IsZero() {
-			if ms := job.FinishTime.Sub(job.RunnerAssignTime).Milliseconds(); ms >= 0 {
-				b.counters.durMsSum.Add(ms)
-				b.counters.durCount.Add(1)
-				for {
-					cur := b.counters.durMsMin.Load()
-					if cur != 0 && ms >= cur {
-						break
-					}
-					if b.counters.durMsMin.CompareAndSwap(cur, ms) {
-						break
-					}
-				}
-				for {
-					cur := b.counters.durMsMax.Load()
-					if ms <= cur {
-						break
-					}
-					if b.counters.durMsMax.CompareAndSwap(cur, ms) {
-						break
-					}
-				}
-			}
+			b.recordDuration(job.FinishTime.Sub(job.RunnerAssignTime).Milliseconds())
 		}
 	}
 	if containerID != "" {
@@ -143,6 +122,34 @@ func (s *scaler) HandleJobCompleted(ctx context.Context, job *scaleset.JobComple
 	b.slots.Free(slot, job.RunnerName)
 	b.poke()
 	return nil
+}
+
+// recordDuration adds one job duration (ms) to the sum/count/min/max
+// counters; negative values (clock skew) are dropped.
+func (b *Broker) recordDuration(ms int64) {
+	if ms < 0 {
+		return
+	}
+	b.counters.durMsSum.Add(ms)
+	b.counters.durCount.Add(1)
+	for {
+		cur := b.counters.durMsMin.Load()
+		if cur != 0 && ms >= cur {
+			break
+		}
+		if b.counters.durMsMin.CompareAndSwap(cur, ms) {
+			break
+		}
+	}
+	for {
+		cur := b.counters.durMsMax.Load()
+		if ms <= cur {
+			break
+		}
+		if b.counters.durMsMax.CompareAndSwap(cur, ms) {
+			break
+		}
+	}
 }
 
 func (b *Broker) slotIndexOf(runnerName string) int {
@@ -170,7 +177,7 @@ func (b *Broker) spawnOne(ctx context.Context) bool {
 	}
 	// The runner name embeds the slot index for at-a-glance mapping in
 	// GitHub's UI and docker ps, so it can only be minted after Acquire.
-	name := fmt.Sprintf("%s-s%d-%s", b.cfg.ScaleSet.Name, index, uuid.NewString()[:8])
+	name := fmt.Sprintf("%s-s%d-%s", b.cfg.RunnerPrefix(), index, uuid.NewString()[:8])
 	b.slots.SetRunnerName(index, name)
 
 	fail := func(err error) bool {
@@ -295,6 +302,11 @@ func (b *Broker) watchContainer(ctx context.Context, index int, runnerName, cont
 	defer b.unwatch(containerID)
 	exitCode, err := b.provider.Wait(ctx, containerID)
 	if err != nil {
+		return
+	}
+	if b.cfg.IsClassic() {
+		// No JobCompleted message exists in classic mode: reap now.
+		b.reapClassic(ctx, index, runnerName, containerID, exitCode)
 		return
 	}
 

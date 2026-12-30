@@ -32,6 +32,8 @@ type fakeGH struct {
 	getSetErr      error
 	createCalls    atomic.Int64
 	nextSetID      int
+	stats          *scaleset.RunnerScaleSetStatistic // GetRunnerScaleSetByID statistics
+	statsErr       error
 }
 
 func newFakeGH() *fakeGH {
@@ -82,6 +84,15 @@ func (g *fakeGH) GetRunnerScaleSet(_ context.Context, _ int, name string) (*scal
 	return g.scaleSets[name], nil
 }
 
+func (g *fakeGH) GetRunnerScaleSetByID(_ context.Context, id int) (*scaleset.RunnerScaleSet, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.statsErr != nil {
+		return nil, g.statsErr
+	}
+	return &scaleset.RunnerScaleSet{ID: id, Statistics: g.stats}, nil
+}
+
 func (g *fakeGH) CreateRunnerScaleSet(_ context.Context, ss *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
 	g.createCalls.Add(1)
 	g.mu.Lock()
@@ -115,10 +126,11 @@ type fakeProvider struct {
 	containers map[string]*fakeContainer
 	removed    []string
 	nextID     int
+	logs       map[string]string // per-container log output (default "log line")
 }
 
 func newFakeProvider() *fakeProvider {
-	return &fakeProvider{containers: map[string]*fakeContainer{}, stats: map[string]runner.Stats{}}
+	return &fakeProvider{containers: map[string]*fakeContainer{}, stats: map[string]runner.Stats{}, logs: map[string]string{}}
 }
 
 func (p *fakeProvider) Ping(context.Context) error {
@@ -188,7 +200,12 @@ func (p *fakeProvider) HasWorker(_ context.Context, id string) (bool, error) {
 	return c.hasWorker, nil
 }
 
-func (p *fakeProvider) LogsTail(context.Context, string, int) (string, error) {
+func (p *fakeProvider) LogsTail(_ context.Context, id string, _ int) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if l, ok := p.logs[id]; ok {
+		return l, nil
+	}
 	return "log line", nil
 }
 
@@ -288,9 +305,19 @@ func testBroker(t *testing.T, slotCount, warm int) (*Broker, *fakeGH, *fakeProvi
 	t.Helper()
 	cfg, paths := testConfig(t, slotCount, warm)
 	gh := newFakeGH()
-	provider := newFakeProvider()
-	b := newBroker(cfg, paths, slog.New(slog.DiscardHandler), bus.New(), provider, gh, false)
+	b, provider := testBrokerWith(t, cfg, paths, func(cfg *config.Config, paths config.Paths, p *fakeProvider) *Broker {
+		return newBroker(cfg, paths, slog.New(slog.DiscardHandler), bus.New(), p, gh, false)
+	})
 	b.setScaleSet(&scaleset.RunnerScaleSet{ID: 42, Name: "deckhand"})
+	return b, gh, provider
+}
+
+// testBrokerWith builds a broker over a fresh fake provider with compressed
+// timings and goroutine cleanup; build picks the mode-specific constructor.
+func testBrokerWith(t *testing.T, cfg *config.Config, paths config.Paths, build func(*config.Config, config.Paths, *fakeProvider) *Broker) (*Broker, *fakeProvider) {
+	t.Helper()
+	provider := newFakeProvider()
+	b := build(cfg, paths, provider)
 	// Compress every timing so tests never wait on wall-clock defaults.
 	b.tm = timings{
 		watchGrace:      40 * time.Millisecond,
@@ -304,6 +331,9 @@ func testBroker(t *testing.T, slotCount, warm int) (*Broker, *fakeGH, *fakeProvi
 		wakeSlack:       30 * time.Second,
 		stopPollEvery:   5 * time.Millisecond,
 		resourceEvery:   time.Hour, // sampled explicitly via sampleResourcesOnce
+		classicEvery:    5 * time.Millisecond,
+		watchdogEvery:   5 * time.Millisecond,
+		cleanupRetry:    5 * time.Millisecond,
 	}
 	t.Cleanup(func() {
 		// Release any watcher goroutines blocked in fake Wait.
@@ -317,7 +347,7 @@ func testBroker(t *testing.T, slotCount, warm int) (*Broker, *fakeGH, *fakeProvi
 		}
 		provider.mu.Unlock()
 	})
-	return b, gh, provider
+	return b, provider
 }
 
 func newBrokerForTest(cfg *config.Config, paths config.Paths, provider containerProvider, gh ghAPI) *Broker {
