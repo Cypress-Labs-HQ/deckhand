@@ -32,6 +32,9 @@ const MaxSlots = 64
 const DefaultPidsLimit = 2048
 
 type Config struct {
+	// Mode is "scaleset" (default) or "classic"; see Mode.
+	Mode     Mode     `yaml:"mode,omitempty"`
+	Classic  *Classic `yaml:"classic,omitempty"`
 	GitHub   GitHub   `yaml:"github"`
 	ScaleSet ScaleSet `yaml:"scale_set"`
 	Slots    Slots    `yaml:"slots"`
@@ -181,17 +184,11 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) applyDefaults() {
-	if c.ScaleSet.Name == "" {
-		// STABLE default — do NOT derive from the URL here. Existing configs
-		// written without a name relied on "deckhand" (e.g. tradingBot, whose
-		// workflows use `runs-on: deckhand`); deriving "tradingbot" on load would
-		// silently rename its scale set and break its CI. `deckhand init` writes
-		// the repo-derived name (DefaultScaleSetName) explicitly for new setups,
-		// so this fallback only ever applies to hand-written nameless configs.
-		c.ScaleSet.Name = "deckhand"
+	if c.Mode == "" {
+		c.Mode = ModeScaleSet
 	}
-	if c.ScaleSet.RunnerGroup == "" {
-		c.ScaleSet.RunnerGroup = scaleset.DefaultRunnerGroup
+	if c.Mode == ModeScaleSet {
+		c.applyScaleSetDefaults()
 	}
 	if c.Slots.Count == 0 {
 		c.Slots.Count = defaultSlotCount()
@@ -204,6 +201,21 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Runner.PidsLimit < 0 {
 		c.Runner.PidsLimit = 0 // -1 in yaml means explicitly unlimited
+	}
+}
+
+func (c *Config) applyScaleSetDefaults() {
+	if c.ScaleSet.Name == "" {
+		// STABLE default — do NOT derive from the URL here. Existing configs
+		// written without a name relied on "deckhand" (e.g. tradingBot, whose
+		// workflows use `runs-on: deckhand`); deriving "tradingbot" on load would
+		// silently rename its scale set and break its CI. `deckhand init` writes
+		// the repo-derived name (DefaultScaleSetName) explicitly for new setups,
+		// so this fallback only ever applies to hand-written nameless configs.
+		c.ScaleSet.Name = "deckhand"
+	}
+	if c.ScaleSet.RunnerGroup == "" {
+		c.ScaleSet.RunnerGroup = scaleset.DefaultRunnerGroup
 	}
 }
 
@@ -255,7 +267,7 @@ func (c *Config) Validate() error {
 	if c.Slots.CPUsPerSlot < -1 {
 		return errors.New("slots.cpus_per_slot must be -1 (no pinning), 0 (auto) or positive")
 	}
-	return nil
+	return c.validateMode()
 }
 
 // ResolveToken returns the configured token, or "" when GitHub App auth is
